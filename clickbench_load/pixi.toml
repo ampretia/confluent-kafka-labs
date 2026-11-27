@@ -1,0 +1,18 @@
+[workspace]
+name = "clickbench_load"
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+# Rootless build deps for rdkafka-sys (C++ compiler, OpenSSL headers/libs)
+[dependencies]
+gxx_linux-64 = "*"
+gcc_linux-64 = "*"
+openssl = "3.*"
+pkg-config = "*"
+make = "*"
+
+[activation.env]
+OPENSSL_DIR = "$CONDA_PREFIX"
+OPENSSL_NO_VENDOR = "1"
+PKG_CONFIG_PATH = "$CONDA_PREFIX/lib/pkgconfig"
+RUSTFLAGS = "-C link-arg=-Wl,-rpath,$CONDA_PREFIX/lib"

@@ -1,0 +1,29 @@
+topic := "clickbench_hits"
+rows := "1000000"
+
+default:
+    @just --list
+
+build:
+    pixi run cargo build --release
+
+lint:
+    pixi run cargo clippy --release -- -D warnings
+
+# Download the first N rows of ClickBench hits as a gzipped JSONL sample
+sample:
+    mkdir -p data
+    curl -sL https://datasets.clickhouse.com/hits_compatible/hits.json.gz | gzip -dc | head -n {{rows}} | gzip > data/sample.json.gz
+
+# Load the sample into the topic (creates it with 6 partitions if missing)
+load-sample: build
+    ./target/release/clickbench_load --file data/sample.json.gz --topic {{topic}} --partitions 6
+
+# Download the full dataset
+download:
+    mkdir -p data
+    curl -L -C - -o data/hits.json.gz https://datasets.clickhouse.com/hits_compatible/hits.json.gz
+
+# Load the full dataset
+load-full: build
+    ./target/release/clickbench_load --file data/hits.json.gz --topic {{topic}} --partitions 6

@@ -1,0 +1,15 @@
+[package]
+name = "clickbench_load"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+
+[dependencies]
+rdkafka = { version = "0.40", features = ["cmake-build", "ssl", "zstd"] }
+tokio = { version = "1", features = ["rt", "time"] }
+flate2 = "1"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+opt-level = 3

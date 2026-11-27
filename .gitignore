@@ -1,0 +1,6 @@
+client.properties
+.env
+.bob/
+target/
+.pixi/
+data/
