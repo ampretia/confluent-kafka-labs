@@ -4,3 +4,5 @@ client.properties
 target/
 .pixi/
 data/
+.venv/
+__pycache__/

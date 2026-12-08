@@ -1,0 +1,9 @@
+[project]
+name = "lightning-tables-heatrace"
+version = "0.1.0"
+description = "Lightning Tables freshness demo: feed a hot-sensor race into Kafka and measure how far the query API lags."
+requires-python = ">=3.11"
+dependencies = [
+    "confluent-kafka[avro,schemaregistry]>=2.16.2",
+    "httpx[http2]>=0.28.1",
+]

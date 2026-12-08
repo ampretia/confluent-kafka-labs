@@ -1,0 +1,6 @@
+# Keep secrets and local state out of the build context / image.
+.env
+rust/target
+.bob
+python
+*.log

@@ -1,0 +1,16 @@
+heatrace - Lightning Tables heat race (Rust dev container)
+
+  just --list              all tasks
+  just feed --rate 500     terminal 1: produce readings
+  just watch --window 5    terminal 2: freshness watcher
+  just query 'SELECT ...'  run SQL against the Lightning Table
+  just rust-test           crate unit tests
+
+Fill in /app/.env (currently a copy of .env.example) with your Confluent
+Cloud keys before running anything: query API global key, Kafka cluster key,
+and Schema Registry key. Never commit or print those values.
+
+`confluent` CLI (needed by `just up` / `just down`) and `npx` (needed by the
+mcp-* recipes) are not installed in this image; add them with e.g.
+  curl -sSfL https://cnfl.io/cli | sh
+if you need them.

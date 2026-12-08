@@ -1,0 +1,25 @@
+# zsh config for the heatrace container (installed into /etc/skel/.zshrc).
+
+# Shared oh-my-zsh checkout; cargo-installed tools (just) on PATH.
+export ZSH=/opt/ohmyzsh
+export PATH="/usr/local/cargo/bin:$PATH"
+
+ZSH_THEME="robbyrussell"
+plugins=(git sudo history)
+
+# /opt/ohmyzsh is a shared read-only checkout: no self-update prompts.
+zstyle ':omz:update' mode disabled
+# Per-user custom plugins/themes can still be added without root.
+ZSH_CUSTOM="$HOME/.oh-my-zsh-custom"
+
+source "$ZSH/oh-my-zsh.sh"
+
+HISTSIZE=50000
+SAVEHIST=50000
+setopt share_history hist_ignore_all_dups hist_reduce_blanks
+
+alias ll='ls -alF'
+alias j='just'
+
+# Land in the project on login.
+[[ -d /app ]] && cd /app

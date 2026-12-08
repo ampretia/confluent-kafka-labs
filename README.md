@@ -7,6 +7,7 @@ A collection of small applications that show how to operate various aspects of K
 | Example | Language | Description |
 | --- | --- | --- |
 | [`clickbench_load`](clickbench_load/README.md) | Rust | Loads the ClickBench `hits` dataset (about 100M JSON rows) into a Kafka topic |
+| [`lightning_tables`](lightning_tables/README.md) | Rust / Python | Heat race demo: feed sensors into Kafka and measure Lightning Table freshness via the query API |
 
 ## Best practice demonstrated
 

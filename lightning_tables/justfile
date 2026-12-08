@@ -1,0 +1,170 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set dotenv-load
+
+url := env_var_or_default("QUERY_URL", env_var_or_default("CONFLUENT_LT_QUERY_URL", ""))
+env_id := env_var_or_default("CONFLUENT_ENV_ID", env_var_or_default("CATALOG", ""))
+cluster_id := env_var_or_default("CONFLUENT_CLUSTER_ID", env_var_or_default("DATABASE", ""))
+org_id := env_var_or_default("CONFLUENT_ORG_ID", "")
+region := env_var_or_default("CONFLUENT_REGION", env_var_or_default("REGION", "us-west-2"))
+cloud := env_var_or_default("CLOUD", "aws")
+mcp_url := env_var_or_default("MCP_URL", "https://mcp." + region + "." + cloud + ".devel.cpdev.cloud/mcp/v1/context-engine/organizations/" + org_id + "/environments/" + env_id + "/kafka-clusters/" + cluster_id)
+topic := env_var_or_default("HEAT_TOPIC", "heat_sensors")
+
+# List available tasks
+default:
+    @just --list
+
+# Heat race setup: create topic, register schema, enable Lightning Table (needs `confluent login`)
+up:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ -n "{{ env_id }}" ]] || { echo "CONFLUENT_ENV_ID (or CATALOG) not set: add it to .env (see .env.example)"; exit 1; }
+    [[ -n "{{ cluster_id }}" ]] || { echo "CONFLUENT_CLUSTER_ID (or DATABASE) not set: add it to .env (see .env.example)"; exit 1; }
+    name="{{ topic }}"
+    env_flags=(--environment "{{ env_id }}")
+    cluster_flags=("${env_flags[@]}" --cluster "{{ cluster_id }}")
+    rtce_flags=(--cloud "{{ cloud }}" --region "{{ region }}" "${cluster_flags[@]}")
+    description="Temperature readings, append only, many rows per sensor. sensor_id S-01 upward. temp_c Celsius. event_ts UTC time of the reading. seq send counter. Hottest: WHERE event_ts > recent GROUP BY sensor_id, max(temp_c) ORDER BY DESC LIMIT n."
+    echo "==> topic $name (append, 1 h retention, LogAppendTime)"
+    confluent kafka topic create "$name" "${cluster_flags[@]}" --partitions 3 \
+      --config "cleanup.policy=delete,retention.ms=3600000,message.timestamp.type=LogAppendTime" --if-not-exists
+    echo "==> schema ${name}-value"
+    confluent schema-registry schema create --subject "${name}-value" \
+      --schema heat_sensors-value.avsc --type avro "${env_flags[@]}" >/dev/null
+    if confluent rtce rtce-topic list "${rtce_flags[@]}" -o json | python3 -c \
+      'import json,sys; d=json.load(sys.stdin); print("\n".join(x.get("topic_name") or x.get("name") or "" for x in d))' | grep -qx "$name"; then
+      echo "==> $name already a Lightning Table"
+    else
+      echo "==> enable Lightning Table $name"
+      confluent rtce rtce-topic create --topic-name "$name" --description "$description" --wait "${rtce_flags[@]}"
+    fi
+
+# Heat race teardown: disable Lightning Table, delete topic and schema subject
+down:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ -n "{{ env_id }}" ]] || { echo "CONFLUENT_ENV_ID (or CATALOG) not set: add it to .env (see .env.example)"; exit 1; }
+    [[ -n "{{ cluster_id }}" ]] || { echo "CONFLUENT_CLUSTER_ID (or DATABASE) not set: add it to .env (see .env.example)"; exit 1; }
+    name="{{ topic }}"
+    env_flags=(--environment "{{ env_id }}")
+    cluster_flags=("${env_flags[@]}" --cluster "{{ cluster_id }}")
+    rtce_flags=(--cloud "{{ cloud }}" --region "{{ region }}" "${cluster_flags[@]}")
+    if confluent rtce rtce-topic list "${rtce_flags[@]}" -o json | python3 -c \
+      'import json,sys; d=json.load(sys.stdin); print("\n".join(x.get("topic_name") or x.get("name") or "" for x in d))' | grep -qx "$name"; then
+      echo "==> disable Lightning Table $name"
+      confluent rtce rtce-topic delete "$name" "${cluster_flags[@]}" --force
+    fi
+    if confluent kafka topic list "${cluster_flags[@]}" -o json | python3 -c \
+      'import json,sys; print("\n".join(t["name"] for t in json.load(sys.stdin)))' | grep -qx "$name"; then
+      echo "==> delete topic $name"
+      confluent kafka topic delete "$name" "${cluster_flags[@]}" --force
+    fi
+    echo "==> delete schema subject ${name}-value"
+    confluent schema-registry schema delete --subject "${name}-value" --version all --force "${env_flags[@]}" >/dev/null 2>&1 || true
+    confluent schema-registry schema delete --subject "${name}-value" --version all --permanent --force "${env_flags[@]}" >/dev/null 2>&1 || true
+
+# Run the Rust feeder in terminal window 1, e.g. just feed --rate 500 (first run compiles it)
+feed *args:
+    CONFLUENT_ENV_ID={{ quote(env_id) }} CONFLUENT_CLUSTER_ID={{ quote(cluster_id) }} QUERY_URL={{ quote(url) }} cargo run --release --quiet --manifest-path rust/Cargo.toml --bin feed -- {{ args }}
+
+# Run the Rust watcher in terminal window 2, e.g. just watch --window 5 (first run compiles it)
+watch *args:
+    CONFLUENT_ENV_ID={{ quote(env_id) }} CONFLUENT_CLUSTER_ID={{ quote(cluster_id) }} QUERY_URL={{ quote(url) }} cargo run --release --quiet --manifest-path rust/Cargo.toml --bin watch -- {{ args }}
+
+# Pre-build the Rust feeder and watcher so just feed / just watch start instantly
+rust-build:
+    cargo build --release --manifest-path rust/Cargo.toml
+
+# Run the crate's unit tests (Avro varint decode, timestamp parsing, formatting)
+rust-test:
+    cargo test --manifest-path rust/Cargo.toml
+
+# Run the Python feeder, e.g. just feed-py --rate 500
+feed-py *args:
+    CONFLUENT_ENV_ID={{ quote(env_id) }} CONFLUENT_CLUSTER_ID={{ quote(cluster_id) }} QUERY_URL={{ quote(url) }} uv run --project python python/feed.py {{ args }}
+
+# Run the Python watcher, e.g. just watch-py --window 5
+watch-py *args:
+    CONFLUENT_ENV_ID={{ quote(env_id) }} CONFLUENT_CLUSTER_ID={{ quote(cluster_id) }} QUERY_URL={{ quote(url) }} uv run --project python python/watch.py {{ args }}
+
+# Print base64 Basic-auth token from CONFLUENT_GLOBAL_API_KEY/SECRET in .env.
+# Prints credentials to stdout: run only in a private terminal, never in CI or a shared log.
+token:
+    @echo -n "${CONFLUENT_CLOUD_API_KEY:?set in .env}:${CONFLUENT_CLOUD_API_SECRET:?set in .env}" | base64 | tr -d '\n'; echo
+
+# Run SQL against the query API; result shown as a table (needs jq; uses miller if installed, else column)
+query sql:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ -n "{{ url }}" ]] || { echo "QUERY_URL (or CONFLUENT_LT_QUERY_URL) not set: add it to .env (see .env.example)"; exit 1; }
+    [[ -n "{{ env_id }}" ]] || { echo "CONFLUENT_ENV_ID (or CATALOG) not set: add it to .env (see .env.example)"; exit 1; }
+    [[ -n "{{ cluster_id }}" ]] || { echo "CONFLUENT_CLUSTER_ID (or DATABASE) not set: add it to .env (see .env.example)"; exit 1; }
+    TOKEN=$(just token)
+    # Pass the SQL through the environment, shell-quoted: quotes in the SQL must not
+    # reach the shell command line.
+    export HEAT_SQL={{ quote(sql) }}
+    resp=$(jq -n --arg c {{ quote(env_id) }} --arg d {{ quote(cluster_id) }} --arg q "$HEAT_SQL" \
+      '{catalog_name: $c, database_name: $d, query: $q}' \
+    | curl -sS -X POST {{ quote(url) }} \
+        -H "Accept: application/json" \
+        -H "Authorization: Basic ${TOKEN}" \
+        -H "Content-Type: application/json" \
+        -d @-)
+    if ! jq -e '.result' <<< "$resp" > /dev/null; then
+      echo "$resp"
+      exit 1
+    fi
+    if command -v mlr > /dev/null; then
+      jq -c '
+        (.result.schema.columns | map(.name)) as $h
+        | .result.data[]
+        | if type == "array" then [$h, .] | transpose | map({(.[0]): .[1]}) | add else . end' <<< "$resp" \
+      | mlr --ijson --opprint --barred cat
+    else
+      jq -r '
+        (.result.schema.columns | map(.name)) as $h
+        | ([$h] + (.result.data | map(
+            (if type == "object" then [.[$h[]]] else . end)
+            | map(if type == "object" or type == "array" then tojson else . end)
+          )))[] | @tsv' <<< "$resp" \
+      | column -t -s $'\t'
+    fi
+
+# List tables in the configured catalog/database
+show-tables:
+    @just query "SHOW TABLES"
+
+# Fail with a clear message if the MCP URL cannot be built (credentials are read from .env)
+_check-mcp:
+    @test -n "{{ org_id }}" -a -n "{{ env_id }}" -a -n "{{ cluster_id }}" || { echo "Set CONFLUENT_ORG_ID, CONFLUENT_ENV_ID and CONFLUENT_CLUSTER_ID in .env (see .env.example)"; exit 1; }
+
+# MCP step 1: list available topics
+mcp-list-topics: _check-mcp
+    npx @modelcontextprotocol/inspector --cli --transport http "{{ mcp_url }}" \
+      --header "Authorization: Basic $(just token)" \
+      --method tools/call \
+      --tool-name listTopics
+
+# MCP step 2: show schema of a topic, e.g. just mcp-get-metadata heat_sensors
+mcp-get-metadata topic: _check-mcp
+    npx @modelcontextprotocol/inspector --cli --transport http "{{ mcp_url }}" \
+      --header "Authorization: Basic $(just token)" \
+      --method tools/call \
+      --tool-name getMetadata \
+      --tool-arg {{ quote("topic_name=" + topic) }}
+
+# MCP step 3: run SELECT on a topic (max 200 rows), e.g. just mcp-query-data heat_sensors 'SELECT * FROM heat_sensors LIMIT 10' 10
+mcp-query-data topic sql rows="50": _check-mcp
+    npx @modelcontextprotocol/inspector --cli --transport http "{{ mcp_url }}" \
+      --header "Authorization: Basic $(just token)" \
+      --method tools/call \
+      --tool-name queryData \
+      --tool-arg {{ quote("topic_name=" + topic) }} \
+      --tool-arg {{ quote("query=" + sql) }} \
+      --tool-arg {{ quote("max_result_rows=" + rows) }}
+
+# List MCP server items: method = tools/list (default), resources/list, prompts/list
+mcp-list method="tools/list": _check-mcp
+    npx @modelcontextprotocol/inspector --cli --transport http "{{ mcp_url }}" \
+      --header "Authorization: Basic $(just token)" \
+      --method {{ method }}

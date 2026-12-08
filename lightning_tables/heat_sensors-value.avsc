@@ -1,0 +1,12 @@
+{
+  "type": "record",
+  "name": "HeatReading",
+  "namespace": "labs.lightning_tables.heatrace.v1",
+  "doc": "One temperature reading from one sensor.",
+  "fields": [
+    {"name": "sensor_id", "type": "string", "doc": "Sensor name, S-01 upward. Also the Kafka key."},
+    {"name": "seq", "type": "long", "doc": "Global send counter. Strictly increasing per run."},
+    {"name": "event_ts", "type": {"type": "long", "logicalType": "timestamp-millis"}, "doc": "Wall-clock time the reading was taken, UTC."},
+    {"name": "temp_c", "type": "double", "doc": "Temperature, degrees Celsius."}
+  ]
+}
