@@ -6,6 +6,8 @@ A feeder streams temperature readings for multiple sensors into a Kafka topic. O
 
 ▶️ [Watch the demo](2026-12-07%2008-59-27.mp4)
 
+/home/matthew/github.com/ampretia/confluent-kafka-labs/lightning_tables/demo-compressed.mp4
+
 
 
 ## What it demonstrates
