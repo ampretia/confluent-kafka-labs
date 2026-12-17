@@ -1,0 +1,1048 @@
+openapi: 3.1.0
+info:
+  title: Confluent Cloud Lightning Tables Query API
+  version: query/v1
+  summary: Run read-only SQL queries against Lightning Tables in Confluent Cloud.
+  description: |
+    A Lightning Table query reads data from the Lightning Table for an Apache
+    Kafka topic. If a query resolves in under 10 seconds and its result is
+    under 4 MiB, the result is returned inline (`200 OK`). Otherwise the query
+    runs asynchronously (`202 Accepted`); the client polls the job status
+    endpoint and downloads the result from a presigned cloud-storage URL.
+
+    The server decides whether a query runs synchronously or asynchronously,
+    so clients must handle both `200` and `202` responses from `POST /query/v1`.
+
+    ## Asynchronous flow
+
+    1. `POST /query/v1` returns `202 Accepted` with a statement ID and a
+       `Location` header containing the job status path, relative to the
+       query host.
+    2. `GET` that path until `result.state` is `SUCCEEDED` or `FAILED`. A job
+       is always at least `RUNNING` once it can be polled; there is no queued
+       state.
+    3. On `SUCCEEDED`, `GET` the URL in `result.result_urls` **without** an
+       `Authorization` header (cloud storage rejects requests that include
+       one). The URL is presigned and time-limited; if it expires, poll the
+       job status again for a fresh URL. The downloaded file is:
+         - `JSON`: a JSON document with the same structure as an inline JSON
+           result.
+         - `ARROW_STREAM`: a raw (not Base64-encoded) Apache Arrow IPC stream.
+
+    The presigned download is served by cloud storage, not by this API, so
+    it is not modelled as an operation in this document.
+
+    ## Prerequisites
+
+    - A topic with a Lightning Table enabled.
+    - A Global API key (the same credential used to connect an MCP client).
+    - The `DeveloperRead` role on both the Kafka topic and the Schema
+      Registry cluster.
+
+    ## Rate limits
+
+    Query requests share a rate limit with the Real-Time Context Engine MCP
+    tools (`listTopics`, `getMetadata`, `queryData`). Exceeding it returns
+    `429`. A query result has a maximum size; a job whose result exceeds it
+    fails.
+
+    Every response, including errors, carries an `X-Request-Id` header.
+    Include it when contacting Confluent Support.
+
+    ## Sources
+
+    Derived from the Lightning Tables query guide and from the `query/v1`
+    portion of Confluent's published Cloud API specification
+    (https://docs.confluent.io/cloud/current/openapi.yaml), which backs the
+    "Execute SQL Statement" and "Query Async Job Status" reference pages.
+    Where the two disagree, the difference is noted on the affected element.
+  contact:
+    name: Confluent Documentation
+    url: https://docs.confluent.io/cloud/current/lightning-tables/query/api.html
+externalDocs:
+  description: Query a Lightning Table with the API in Confluent Cloud
+  url: https://docs.confluent.io/cloud/current/lightning-tables/query/api.html
+
+servers:
+  - url: https://sql.{region}.{cloud}.confluent.cloud
+    description: Public regional endpoint (Analytics Gateway). For private networking, use the private endpoint for your networking option instead.
+    variables:
+      region:
+        default: us-west-2
+        description: The region of your Kafka cluster, for example `us-west-2`.
+      cloud:
+        default: aws
+        description: The cloud provider of your Kafka cluster, for example `aws`.
+
+security:
+  - apiKey: []
+
+tags:
+  - name: Statements
+    description: Run Lightning Table queries and track asynchronous ones.
+
+paths:
+  /query/v1:
+    post:
+      tags: [Statements]
+      operationId: executeQueryV1Statement
+      summary: Execute SQL Statement
+      description: |
+        Runs a read-only SQL statement. Use `SHOW TABLES` to list tables and
+        `DESCRIBE <table>` to describe a schema; both return the same result
+        envelope as `SELECT`. This endpoint exposes no other operations.
+
+        If the query resolves in under 10 seconds and returns less than
+        4 MiB, the response is an inline `200 OK`. Otherwise a `202 Accepted`
+        points the client at the job status endpoint.
+
+        Topic names containing non-alphanumeric characters (such as hyphens)
+        must be enclosed in backticks, for example
+        ``SELECT * FROM `stock-trades` LIMIT 10``. Quoted names are case
+        sensitive; unquoted names are not.
+      externalDocs:
+        url: https://docs.confluent.io/cloud/current/ccloud/execute-query-v-1-statement/
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QueryRequest'
+            examples:
+              showTables:
+                summary: Discover the available tables
+                value:
+                  catalog_name: env-abc123
+                  database_name: lkc-abc123
+                  query: SHOW TABLES
+              describe:
+                summary: Describe a table's columns
+                value:
+                  catalog_name: env-abc123
+                  database_name: lkc-abc123
+                  query: DESCRIBE orders_topic
+              lookupByKey:
+                summary: Look up a single order by key
+                value:
+                  catalog_name: env-abc123
+                  database_name: lkc-abc123
+                  query: SELECT * FROM orders_topic WHERE ORDER_ID = 'ORD-4521'
+              filterAndSort:
+                summary: Filter and sort results
+                value:
+                  catalog_name: env-abc123
+                  database_name: lkc-abc123
+                  query: SELECT ORDER_ID, STATUS, TOTAL FROM orders_topic WHERE STATUS = 'completed' AND TOTAL > 100 ORDER BY TOTAL DESC LIMIT 10
+              arrow:
+                summary: Request an Arrow stream result
+                value:
+                  catalog_name: env-abc123
+                  database_name: lkc-abc123
+                  query: SELECT ORDER_ID, TOTAL FROM orders_topic LIMIT 5
+                  options:
+                    result_format: ARROW_STREAM
+              withClientInfo:
+                summary: Attach client telemetry metadata
+                value:
+                  catalog_name: env-abc123
+                  database_name: lkc-abc123
+                  query: SELECT * FROM orders_topic LIMIT 10
+                  options:
+                    max_result_rows: 10
+                  client_info:
+                    client_name: lighting-clients
+                    client_version: 0.1.0
+      responses:
+        '200':
+          description: The query finished quickly and its result is returned inline.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementResultResponse'
+              examples:
+                json:
+                  summary: JSON result format
+                  value:
+                    api_version: query/v1
+                    kind: Statement
+                    result:
+                      result_format: JSON
+                      schema:
+                        columns:
+                          - name: ORDER_ID
+                            type: {type: VARCHAR, nullable: false, length: 2147483647}
+                          - name: STATUS
+                            type: {type: VARCHAR, nullable: true, length: 2147483647}
+                          - name: TOTAL
+                            type: {type: DECIMAL, nullable: true, precision: 10, scale: 2}
+                      data:
+                        - [ORD-4521, completed, '128.50']
+                nested:
+                  summary: Complex columns (ROW, ARRAY, MAP)
+                  description: |
+                    Complex values are positional nested arrays; names appear
+                    only in the schema. The second row has a SQL NULL `ARRAY`
+                    and an empty `MAP`.
+                  value:
+                    api_version: query/v1
+                    kind: Statement
+                    result:
+                      result_format: JSON
+                      schema:
+                        columns:
+                          - name: PK
+                            type: {type: BIGINT, nullable: false}
+                          - name: user
+                            type:
+                              type: ROW
+                              nullable: false
+                              fields:
+                                - name: USER_ID
+                                  field_type: {type: VARCHAR, nullable: false, length: 2147483647}
+                                - name: AGE
+                                  field_type: {type: INTEGER, nullable: false}
+                          - name: tags
+                            type:
+                              type: ARRAY
+                              nullable: true
+                              element_type: {type: VARCHAR, nullable: true, length: 2147483647}
+                          - name: scores
+                            type:
+                              type: MAP
+                              nullable: true
+                              key_type: {type: VARCHAR, nullable: false, length: 2147483647}
+                              value_type: {type: INTEGER, nullable: true}
+                      data:
+                        - ['912', [perspiciatis, '49'], [pro, null], [[latency, '42']]]
+                        - ['27994', [suscipit, '25'], null, []]
+                describe:
+                  summary: DESCRIBE result
+                  description: |
+                    `SHOW` and `DESCRIBE` use the same envelope as `SELECT`.
+                    The `type` column holds the CLI/UI rendering of the Flink
+                    type (`BYTES`, `STRING`, `ROW<...>`).
+                  value:
+                    api_version: query/v1
+                    kind: Statement
+                    result:
+                      result_format: JSON
+                      schema:
+                        columns:
+                          - name: name
+                            type: {type: VARCHAR, nullable: true, length: 2147483647}
+                          - name: type
+                            type: {type: VARCHAR, nullable: true, length: 2147483647}
+                          - name: 'null'
+                            type: {type: BOOLEAN, nullable: false}
+                          - name: key
+                            type: {type: VARCHAR, nullable: true, length: 2147483647}
+                          - name: extras
+                            type: {type: VARCHAR, nullable: true, length: 2147483647}
+                          - name: watermark
+                            type: {type: VARCHAR, nullable: true, length: 2147483647}
+                      data:
+                        - [KEY, BYTES, 'TRUE', null, null, null]
+                        - [PK, BIGINT, 'FALSE', null, null, null]
+                        - [user, 'ROW<`USER_ID` STRING, `AGE` INT>', 'FALSE', null, null, null]
+                arrow:
+                  summary: ARROW_STREAM result format
+                  value:
+                    api_version: query/v1
+                    kind: Statement
+                    result:
+                      result_format: ARROW_STREAM
+                      schema:
+                        columns:
+                          - name: ORDER_ID
+                            type: {type: VARCHAR, nullable: false, length: 2147483647}
+                          - name: TOTAL
+                            type: {type: DECIMAL, nullable: true, precision: 10, scale: 2}
+                      data: /////0FSUk9XLUlQQy1TVFJFQU0tUExBQ0VIT0xERVItQllURVM=
+        '202':
+          description: |
+            The query exceeded 10 seconds or 4 MiB and runs asynchronously.
+            Poll the job status at the path in the `Location` header until it
+            reaches a terminal state.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            Location:
+              description: Path of the job status endpoint for this statement, resolved against the query host.
+              required: true
+              schema:
+                type: string
+                format: uri-reference
+                example: /query/v1/jobs/env-abc123/lkc-abc123/orders_topic/statement_1b2c3d4e5f6a/status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatementAcceptedResponse'
+              example:
+                api_version: query/v1
+                kind: Statement
+                result:
+                  statement_id: statement_1b2c3d4e5f6a
+                  environment_id: env-abc123
+                  kafka_cluster_id: lkc-abc123
+                  topic_name: orders_topic
+          links:
+            GetJobStatus:
+              operationId: getQueryV1JobStatus
+              description: Poll the status of the asynchronous statement.
+              parameters:
+                environment_id: $response.body#/result/environment_id
+                kafka_cluster_id: $response.body#/result/kafka_cluster_id
+                topic_name: $response.body#/result/topic_name
+                statement_id: $response.body#/result/statement_id
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/TableNotAvailable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /query/v1/jobs/{environment_id}/{kafka_cluster_id}/{topic_name}/{statement_id}/status:
+    parameters:
+      - name: environment_id
+        in: path
+        required: true
+        description: Confluent Cloud environment ID the statement was run against.
+        schema: {type: string}
+        example: env-abc123
+      - name: kafka_cluster_id
+        in: path
+        required: true
+        description: Kafka cluster ID the statement was run against.
+        schema: {type: string}
+        example: lkc-abc123
+      - name: topic_name
+        in: path
+        required: true
+        description: The name of the Kafka topic or Lightning Table queried.
+        schema: {type: string}
+        example: orders_topic
+      - name: statement_id
+        in: path
+        required: true
+        description: The statement ID from the `202 Accepted` response.
+        schema:
+          type: string
+          maxLength: 255
+        example: statement_1b2c3d4e5f6a
+    get:
+      tags: [Statements]
+      operationId: getQueryV1JobStatus
+      summary: Query Async Job Status
+      description: |
+        Returns the current state of an asynchronous query. Poll until
+        `state` is `SUCCEEDED` or `FAILED`.
+
+        Any principal that can read the topic (for example, with
+        `DeveloperRead`) can poll any statement on that topic, not only
+        statements it ran.
+
+        A failed statement is still reported with HTTP `200`; the failure is
+        in `result.state` and `errors`.
+      externalDocs:
+        url: https://docs.confluent.io/cloud/current/ccloud/get-query-v-1-job-status/
+      responses:
+        '200':
+          description: The current job state.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobStatusResponse'
+              examples:
+                running:
+                  summary: Still running
+                  value:
+                    api_version: query/v1
+                    kind: JobStatus
+                    result:
+                      state: RUNNING
+                      result_urls: []
+                succeeded:
+                  summary: Result ready to download
+                  value:
+                    api_version: query/v1
+                    kind: JobStatus
+                    result:
+                      state: SUCCEEDED
+                      result_urls:
+                        - https://s3.us-west-2.amazonaws.com/lightning-blobstorage-example/async-results/statement_1b2c3d4e5f6a-abcd1234.json?X-Amz-Signature=example
+                failed:
+                  summary: Query or result upload failed
+                  value:
+                    api_version: query/v1
+                    kind: JobStatus
+                    result:
+                      state: FAILED
+                      result_urls: []
+                    errors:
+                      - id: ed42afdc-f0d5-4c0d-b428-9fc6ed6e279d
+                        status: '200'
+                        code: FE_STATEMENT_FAILED
+                        title: Statement Failed
+                        detail: The statement exceeded the maximum execution time.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/StatementNotFound'
+        '429':
+          description: |
+            Rate limit exceeded. Listed by Confluent's published spec; the
+            Lightning Tables guide states that job status requests don't count
+            toward the query rate limit.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/X-RateLimit-Limit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/X-RateLimit-Remaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/X-RateLimit-Reset'
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+components:
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: basic
+      description: |
+        HTTP Basic authentication with a Confluent Cloud API key: the key ID
+        is the username and the key secret is the password, sent as
+        `Authorization: Basic base64(<key>:<secret>)` on every request to
+        this API. The Lightning Tables guide calls for a Global API key;
+        Confluent's published spec labels this scheme `resource-api-key`.
+        Do not send it when downloading a presigned result URL.
+
+  headers:
+    X-Request-Id:
+      description: Unique request identifier. Present on every response, including errors.
+      schema:
+        type: string
+    X-RateLimit-Limit:
+      description: The maximum number of requests permitted per time period.
+      schema:
+        type: integer
+    X-RateLimit-Remaining:
+      description: The number of requests remaining in the current rate-limit window.
+      schema:
+        type: integer
+    X-RateLimit-Reset:
+      description: Relative time in seconds until the current rate-limit window resets (not a UTC epoch timestamp).
+      schema:
+        type: integer
+    Retry-After:
+      description: Seconds to wait until the rate-limit window resets. Sent only when the limit is reached.
+      schema:
+        type: integer
+
+  responses:
+    BadRequest:
+      description: Syntax error, invalid SQL, or an unrecognized `catalog_name` or `database_name`.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            errors:
+              - id: 3f2c1d9e-7b4a-4c1e-9f0a-1b2c3d4e5f60
+                status: '400'
+                title: Bad Request
+                code: <error_code>
+                detail: <error_detail>
+                source:
+                  pointer: /query
+    Unauthenticated:
+      description: Credentials are missing or the API key is invalid.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        WWW-Authenticate:
+          description: Authentication challenge describing why the credentials were rejected.
+          schema:
+            type: string
+            example: Basic error="invalid_key", error_description="The API Key is invalid"
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            errors:
+              - id: ed42afdc-f0d5-4c0d-b428-9fc6ed6e279d
+                status: '401'
+                code: user_unauthenticated
+                title: Authentication Required
+                detail: Valid authentication credentials must be provided
+    Forbidden:
+      description: Credentials are valid, but the principal isn't authorized for this cluster or statement.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            errors:
+              - id: ed42afdc-f0d5-4c0d-b428-9fc6ed6e279d
+                status: '403'
+                code: user_unauthorized
+                title: User Access Unauthorized
+                detail: The principal is not allowed to access this resource.
+    TableNotAvailable:
+      description: The Lightning Table isn't available for querying (for example, it is still being set up). Retry the request.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            errors:
+              - id: ed42afdc-f0d5-4c0d-b428-9fc6ed6e279d
+                status: '404'
+                title: Not Found
+    StatementNotFound:
+      description: |
+        No background statement matches the given identifiers, or async query
+        isn't enabled for this organization, environment, or cluster.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            statementNotFound:
+              summary: Unknown statement_id
+              value:
+                errors:
+                  - id: ed42afdc-f0d5-4c0d-b428-9fc6ed6e279d
+                    status: '404'
+                    code: FE_STATEMENT_NOT_FOUND
+                    title: Statement Not Found
+                    detail: No background statement 'statement_1b2c3d4e5f6a' was found.
+            asyncQueryDisabled:
+              summary: Async query not enabled
+              value:
+                errors:
+                  - id: ed42afdc-f0d5-4c0d-b428-9fc6ed6e279d
+                    status: '404'
+                    code: FE_ASYNC_QUERY_DISABLED
+                    title: Async Query Disabled
+                    detail: Async query is not enabled for cluster 'lkc-xyz123'.
+    RateLimited:
+      description: The request exceeds the rate limit shared with the Real-Time Context Engine MCP tools.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/X-RateLimit-Limit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/X-RateLimit-Remaining'
+        X-RateLimit-Reset:
+          $ref: '#/components/headers/X-RateLimit-Reset'
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalServerError:
+      description: An unexpected server error occurred.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    # ---------------------------------------------------------------- request
+    QueryRequest:
+      type: object
+      required: [catalog_name, database_name, query]
+      properties:
+        catalog_name:
+          type: string
+          description: Your Confluent Cloud environment ID.
+          examples: [env-abc123]
+        database_name:
+          type: string
+          description: Your Kafka cluster ID.
+          examples: [lkc-abc123]
+        query:
+          type: string
+          description: The read-only SQL statement to run.
+          examples: [SELECT * FROM orders_topic LIMIT 10]
+        options:
+          $ref: '#/components/schemas/QueryOptions'
+        client_info:
+          type: object
+          description: |
+            Free-form client metadata for telemetry and debugging (for example
+            `client_name`, `client_version`, `driver_version`). Values are
+            strings and are not interpreted by the server.
+          additionalProperties:
+            type: string
+
+    QueryOptions:
+      type: object
+      description: Settings that tune how the query is handled. Omitted fields fall back to service defaults.
+      properties:
+        max_result_rows:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 200
+          description: |
+            Maximum rows to return inline, up to 200 (per Confluent's
+            published spec). The Lightning Tables guide says that omitting it
+            returns all rows and that API queries have no row limit.
+        result_format:
+          $ref: '#/components/schemas/ResultFormat'
+
+    ResultFormat:
+      type: string
+      enum: [JSON, ARROW_STREAM]
+      default: JSON
+      description: |
+        How row data is encoded, echoed back as `result.result_format`.
+        - `JSON`: rows as positional arrays of string-encoded values; see
+          `ResultValue`. Clients coerce values using `result.schema`.
+        - `ARROW_STREAM`: a Base64-encoded Apache Arrow IPC stream that
+          preserves native column types (`ROW` is an Arrow struct, `ARRAY`
+          and `MULTISET` are lists, `MAP` is a map). Inline Arrow payloads are
+          size-capped; larger results go through the asynchronous flow, where
+          the downloaded stream is raw rather than Base64-encoded.
+
+    # --------------------------------------------------------------- envelopes
+    StatementResultResponse:
+      type: object
+      description: Inline (synchronous) query result.
+      required: [api_version, kind, result]
+      properties:
+        api_version:
+          $ref: '#/components/schemas/ApiVersion'
+        kind:
+          type: string
+          const: Statement
+        result:
+          oneOf:
+            - $ref: '#/components/schemas/JsonQueryResult'
+            - $ref: '#/components/schemas/ArrowQueryResult'
+          discriminator:
+            propertyName: result_format
+            mapping:
+              JSON: '#/components/schemas/JsonQueryResult'
+              ARROW_STREAM: '#/components/schemas/ArrowQueryResult'
+
+    StatementAcceptedResponse:
+      type: object
+      description: Returned with `202 Accepted` when the query runs asynchronously.
+      required: [api_version, kind, result]
+      properties:
+        api_version:
+          $ref: '#/components/schemas/ApiVersion'
+        kind:
+          type: string
+          const: Statement
+        result:
+          $ref: '#/components/schemas/AsyncJobReference'
+
+    JobStatusResponse:
+      type: object
+      required: [api_version, kind, result]
+      properties:
+        api_version:
+          $ref: '#/components/schemas/ApiVersion'
+        kind:
+          type: string
+          const: JobStatus
+        result:
+          $ref: '#/components/schemas/JobStatus'
+        errors:
+          type: array
+          uniqueItems: true
+          description: Failure details. Populated only when `result.state` is `FAILED`; omitted otherwise.
+          items:
+            $ref: '#/components/schemas/JobError'
+
+    ApiVersion:
+      type: string
+      const: query/v1
+
+    # ----------------------------------------------------------------- results
+    JsonQueryResult:
+      type: object
+      description: |
+        Result with JSON-encoded rows. The envelope is the same for every
+        statement kind, including `SHOW` and `DESCRIBE`.
+      required: [result_format, schema, data]
+      properties:
+        result_format:
+          type: string
+          const: JSON
+        schema:
+          $ref: '#/components/schemas/ResultSchema'
+        data:
+          type: array
+          description: Result rows, each ordered to match `schema.columns`.
+          items:
+            $ref: '#/components/schemas/ResultRow'
+
+    ArrowQueryResult:
+      type: object
+      description: Result carried as an Arrow IPC stream. `schema` still describes the columns, so clients can inspect it without decoding `data`.
+      required: [result_format, schema, data]
+      properties:
+        result_format:
+          type: string
+          const: ARROW_STREAM
+        schema:
+          $ref: '#/components/schemas/ResultSchema'
+        data:
+          type: string
+          contentEncoding: base64
+          contentMediaType: application/vnd.apache.arrow.stream
+          description: Base64-encoded Apache Arrow IPC stream.
+
+    ResultSchema:
+      type: object
+      required: [columns]
+      properties:
+        columns:
+          type: array
+          description: Column definitions in result order, matching the order of values within each row.
+          items:
+            $ref: '#/components/schemas/ColumnDetails'
+
+    ColumnDetails:
+      type: object
+      required: [name, type]
+      properties:
+        name:
+          type: string
+          description: The name of the SQL result column.
+          examples: [ORDER_ID]
+        type:
+          $ref: '#/components/schemas/DataType'
+
+    ResultRow:
+      type: array
+      description: |
+        One result row: column values ordered to match `schema.columns`.
+        Rows carry no changelog marker; the API returns a point-in-time
+        snapshot, so there are no retractions.
+      items:
+        $ref: '#/components/schemas/ResultValue'
+
+    ResultValue:
+      description: |
+        One value within a `JSON` result row. JSON `null` is SQL NULL at any
+        depth.
+
+        Complex values are JSON arrays whose elements are `ResultValue`s:
+        - `ROW`: positional array, one element per entry of `fields`, in
+          order. Field names never appear inline.
+        - `ARRAY`: one element per collection element, in order.
+        - `MAP`, `MULTISET`: an array of two-element `[key, value]` arrays.
+
+        A complex value that is SQL NULL is JSON `null`, which is distinct
+        from an array of nulls.
+
+        Scalar encodings, by `DataType.type`:
+
+        | Type | Encoding |
+        | --- | --- |
+        | `NULL` | JSON `null` |
+        | `BOOLEAN` | `"TRUE"` or `"FALSE"` (upper case) |
+        | `TINYINT`, `SMALLINT`, `INTEGER`, `BIGINT` | base-10 integer string, optional leading `-` |
+        | `FLOAT`, `DOUBLE` | shortest round-trip decimal string, exponent notation where Java would use it |
+        | `DECIMAL` | plain decimal string with exactly `scale` fractional digits, no exponent |
+        | `CHAR`, `VARCHAR` | the string verbatim, UTF-8 |
+        | `BINARY`, `VARBINARY` | hexadecimal literal, for example `"x'7f0203'"` |
+        | `DATE` | `YYYY-MM-DD` |
+        | `TIME_WITHOUT_TIME_ZONE` | `HH:MM:SS[.fff]` |
+        | `TIMESTAMP_WITHOUT_TIME_ZONE` | `YYYY-MM-DD HH:MM:SS[.fff]` (space separator, not RFC 3339 `T`) |
+        | `TIMESTAMP_WITH_TIME_ZONE` | `YYYY-MM-DD HH:MM:SS[.fff]` in UTC, no offset emitted (Flink `TIMESTAMP_LTZ`) |
+        | `INTERVAL_YEAR_MONTH` | `+YYYY-MM` |
+        | `INTERVAL_DAY_TIME` | `+D HH:MM:SS.fff` |
+
+        These encodings match Confluent Flink's documented value encodings.
+      oneOf:
+        - type: string
+        - type: 'null'
+        - type: array
+          items:
+            $ref: '#/components/schemas/ResultValue'
+
+    # ------------------------------------------------------------- type system
+    DataType:
+      type: object
+      description: |
+        Flink logical type descriptor, mirroring `DataType` in the Flink
+        Gateway API. Complex types nest recursively to arbitrary depth.
+        The value of `type` determines which parameters are present; all
+        others are absent.
+
+        | `type` | Parameters |
+        | --- | --- |
+        | `BOOLEAN`, `TINYINT`, `SMALLINT`, `INTEGER`, `BIGINT`, `FLOAT`, `DOUBLE`, `DATE`, `NULL` | none |
+        | `CHAR`, `VARCHAR`, `BINARY`, `VARBINARY` | `length` |
+        | `DECIMAL` | `precision`, `scale` |
+        | `TIME_WITHOUT_TIME_ZONE`, `TIMESTAMP_WITHOUT_TIME_ZONE`, `TIMESTAMP_WITH_TIME_ZONE` | `precision` |
+        | `INTERVAL_YEAR_MONTH` | `precision`, `resolution` |
+        | `INTERVAL_DAY_TIME` | `precision`, `fractional_precision`, `resolution` |
+        | `ARRAY`, `MULTISET` | `element_type` |
+        | `MAP` | `key_type`, `value_type` |
+        | `ROW` | `fields` |
+      required: [type, nullable]
+      properties:
+        type:
+          $ref: '#/components/schemas/TypeName'
+        nullable:
+          type: boolean
+          description: Whether values of this column or field can be null.
+        length:
+          type: integer
+          format: int32
+          description: Declared length of `CHAR`, `VARCHAR`, `BINARY`, `VARBINARY`. Unbounded `VARCHAR`/`VARBINARY` report 2147483647.
+        precision:
+          type: integer
+          format: int32
+          description: Declared precision of `DECIMAL`, the `TIME`/`TIMESTAMP` types, and the `INTERVAL_*` types.
+        scale:
+          type: integer
+          format: int32
+          description: Declared scale of `DECIMAL`.
+        resolution:
+          type: string
+          description: Interval resolution, for example `YEAR_TO_MONTH` or `DAY_TO_SECOND`.
+        fractional_precision:
+          type: integer
+          format: int32
+          description: Fractional-second precision of `INTERVAL_DAY_TIME`.
+        element_type:
+          $ref: '#/components/schemas/DataType'
+          description: Element type of an `ARRAY` or `MULTISET`.
+        key_type:
+          $ref: '#/components/schemas/DataType'
+          description: Key type of a `MAP`.
+        value_type:
+          $ref: '#/components/schemas/DataType'
+          description: Value type of a `MAP`.
+        fields:
+          type: array
+          description: Fields of a `ROW`, in declaration order.
+          items:
+            $ref: '#/components/schemas/RowFieldType'
+        class_name:
+          type: string
+          description: Class name of a structured type. Part of the Flink type model; the engine does not currently emit structured types.
+
+    TypeName:
+      description: |
+        Flink logical type name. Confluent marks this as extensible: clients
+        must tolerate names not listed here.
+      anyOf:
+        - type: string
+          enum:
+            - 'NULL'
+            - BOOLEAN
+            - TINYINT
+            - SMALLINT
+            - INTEGER
+            - BIGINT
+            - FLOAT
+            - DOUBLE
+            - DECIMAL
+            - CHAR
+            - VARCHAR
+            - BINARY
+            - VARBINARY
+            - DATE
+            - TIME_WITHOUT_TIME_ZONE
+            - TIMESTAMP_WITHOUT_TIME_ZONE
+            - TIMESTAMP_WITH_TIME_ZONE
+            - INTERVAL_YEAR_MONTH
+            - INTERVAL_DAY_TIME
+            - ARRAY
+            - MULTISET
+            - MAP
+            - ROW
+        - type: string
+
+    RowFieldType:
+      type: object
+      description: One field of a `ROW`. Field names appear here, in the schema only, never inline with row values.
+      required: [name, field_type]
+      properties:
+        name:
+          type: string
+        field_type:
+          $ref: '#/components/schemas/DataType'
+        description:
+          type: string
+          description: Optional field comment from the type declaration.
+
+    # -------------------------------------------------------------------- jobs
+    AsyncJobReference:
+      type: object
+      description: |
+        Identifies the background job. Poll via the `Location` header, or
+        build `/query/v1/jobs/{environment_id}/{kafka_cluster_id}/{topic_name}/{statement_id}/status`
+        from these fields.
+      required: [statement_id, environment_id, kafka_cluster_id, topic_name]
+      properties:
+        statement_id:
+          type: string
+          maxLength: 255
+          examples: [statement_1b2c3d4e5f6a]
+        environment_id:
+          type: string
+          description: Environment ID, echoed from `catalog_name`.
+          examples: [env-abc123]
+        kafka_cluster_id:
+          type: string
+          description: Kafka cluster ID, echoed from `database_name`.
+          examples: [lkc-abc123]
+        topic_name:
+          type: string
+          description: Name of the table/topic the statement queried.
+          examples: [orders_topic]
+
+    JobStatus:
+      type: object
+      required: [state]
+      properties:
+        state:
+          $ref: '#/components/schemas/JobState'
+        result_urls:
+          type: array
+          description: |
+            Presigned, time-limited URLs to download the result from, without
+            an `Authorization` header. Always present (empty when there is
+            nothing to download); currently non-empty only when `state` is
+            `SUCCEEDED`, and empty for `FAILED`. Reserved for future partial
+            results while `RUNNING`. Re-poll for a fresh URL if one expires.
+          items:
+            type: string
+            format: uri
+
+    JobState:
+      description: |
+        Lifecycle state. Confluent marks this as extensible: clients must
+        tolerate values not listed here.
+        - `RUNNING`: execution in progress; poll again later.
+        - `SUCCEEDED`: finished; see `result_urls`.
+        - `FAILED`: the query or result upload failed; see `errors`.
+      anyOf:
+        - type: string
+          enum: [RUNNING, SUCCEEDED, FAILED]
+        - type: string
+
+    JobError:
+      allOf:
+        - $ref: '#/components/schemas/Error'
+      description: |
+        Failure detail for a background statement. Known codes include
+        `FE_STATEMENT_FAILED` (for example, the statement exceeded the maximum
+        execution time or the result exceeded the maximum size). `status`
+        reflects the job-status HTTP response (`"200"`), not the failure.
+
+    # ------------------------------------------------------------------ errors
+    ErrorResponse:
+      type: object
+      required: [errors]
+      properties:
+        errors:
+          type: array
+          uniqueItems: true
+          items:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+            required: [id, status, title]
+
+    Error:
+      type: object
+      description: |
+        One error encountered while performing an operation. In top-level
+        error responses, `id`, `status`, and `title` are always present.
+
+        Known application codes for this API:
+
+        | Code | HTTP | Meaning |
+        | --- | --- | --- |
+        | `user_unauthenticated` | 401 | Missing or invalid credentials |
+        | `user_unauthorized` | 403 | Principal lacks access |
+        | `FE_STATEMENT_NOT_FOUND` | 404 | No background statement matches the identifiers |
+        | `FE_ASYNC_QUERY_DISABLED` | 404 | Async query not enabled for the org/environment/cluster |
+        | `FE_STATEMENT_FAILED` | 200 (job status) | Background statement failed |
+      properties:
+        id:
+          type: string
+          maxLength: 255
+          description: Unique identifier for this occurrence of the problem.
+        status:
+          type: string
+          description: HTTP status code applicable to this problem, as a string.
+          examples: ['400']
+        code:
+          type: string
+          description: Application-specific error code, when available.
+        title:
+          type: string
+          description: Short, stable summary of the problem.
+          examples: [Bad Request]
+        detail:
+          type: string
+          description: Explanation specific to this occurrence, when available.
+        source:
+          type: object
+          description: The part of the request that caused the error, when available.
+          properties:
+            pointer:
+              type: string
+              description: JSON Pointer (RFC 6901) into the request body.
+              examples: [/query]
+            parameter:
+              type: string
+              description: The query parameter that caused the error.
+        error_code:
+          type: integer
+          format: int32
+        message:
+          type: [string, 'null']
