@@ -1,7 +1,4 @@
 
-
-https://github.com/user-attachments/assets/1efea791-c578-4dd5-80c3-52239546ea54
-
 # Lightning Tables: heat race
 
 A two-terminal demo measuring [Lightning Tables](https://docs.confluent.io/cloud/current/lightning-tables/overview.html) freshness in Confluent Cloud.
