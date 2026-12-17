@@ -4,6 +4,10 @@ A two-terminal demo measuring [Lightning Tables](https://docs.confluent.io/cloud
 
 A feeder streams temperature readings for multiple sensors into a Kafka topic. One sensor is designated as the hottest, and this role shifts to another sensor every few seconds. A watcher concurrently polls the Lightning Table for the top 5 hottest sensors, measuring the time elapsed between Kafka committing each record and Lightning Tables serving it in query results.
 
+▶️ [Watch the demo](2026-12-07%2008-59-27.mp4)
+
+
+
 ## What it demonstrates
 
 - **Lightning Table lifecycle:** Enable and teardown on append-only Kafka topics using Confluent CLI (`just up` / `just down`).
