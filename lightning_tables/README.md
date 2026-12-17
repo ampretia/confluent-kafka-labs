@@ -1,3 +1,7 @@
+
+
+https://github.com/user-attachments/assets/1efea791-c578-4dd5-80c3-52239546ea54
+
 # Lightning Tables: heat race
 
 A two-terminal demo measuring [Lightning Tables](https://docs.confluent.io/cloud/current/lightning-tables/overview.html) freshness in Confluent Cloud.
@@ -6,7 +10,11 @@ A feeder streams temperature readings for multiple sensors into a Kafka topic. O
 
 ▶️ [Watch the demo](2026-12-07%2008-59-27.mp4)
 
-/home/matthew/github.com/ampretia/confluent-kafka-labs/lightning_tables/demo-compressed.mp4
+
+
+https://github.com/user-attachments/assets/0061829f-1a00-4530-9fa7-5a4f6bad0b90
+
+
 
 
 
